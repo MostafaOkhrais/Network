@@ -42,6 +42,47 @@ def save_state(st):
         pass
 
 
+STR = {
+    "en": dict(sub="Real measured speed", widget="Widget", widget_on="Widget ON", lang="عربي",
+               ping="PING", down="DOWNLOAD", up="UPLOAD", ready="Ready", last_dl="Last download",
+               p_ping="Measuring ping", p_down="Measuring download", p_up="Measuring upload",
+               done="Completed", err="Connection error", start="START TEST",
+               testing="TESTING...", again="TEST AGAIN", jitter="Jitter", loss="Loss", minp="Min",
+               w_ping="PING ms", w_down="DOWN Mbps", w_up="UP Mbps", w_testing="testing...",
+               w_hint="2x click", m_run="Run test", m_open="Open NetSpeed",
+               m_top="Always on top", m_close="Close widget", never="no test yet",
+               now="just now", mins="{n} min ago", hrs="{n} h ago", days="{n} d ago"),
+    "ar": dict(sub="سرعة حقيقية مقاسة", widget="ويدجت", widget_on="ويدجت يعمل", lang="EN",
+               ping="البنج", down="التحميل", up="الرفع", ready="جاهز", last_dl="آخر تحميل",
+               p_ping="جارٍ قياس البنج", p_down="جارٍ قياس التحميل", p_up="جارٍ قياس الرفع",
+               done="اكتمل الفحص", err="خطأ في الاتصال", start="ابدأ الفحص",
+               testing="جارٍ الفحص...", again="افحص مرة أخرى", jitter="التذبذب", loss="الفقد",
+               minp="الأدنى", w_ping="بنج ms", w_down="تحميل Mbps", w_up="رفع Mbps",
+               w_testing="جارٍ الفحص...", w_hint="ضغطتان للفحص", m_run="ابدأ الفحص",
+               m_open="فتح NetSpeed", m_top="دائماً في المقدمة", m_close="إغلاق الويدجت",
+               never="لا يوجد فحص بعد", now="الآن", mins="قبل {n} دقيقة",
+               hrs="قبل {n} ساعة", days="قبل {n} يوم"),
+}
+LANG = "en"
+
+
+def tr(key):
+    """Translated text, reshaped + bidi-fixed for Tk when Arabic."""
+    txt = STR[LANG][key]
+    return shape(txt)
+
+
+def shape(txt):
+    if LANG != "ar":
+        return txt
+    try:
+        import arabic_reshaper
+        from bidi import get_display
+        return get_display(arabic_reshaper.reshape(txt))
+    except Exception:
+        return txt
+
+
 def rrect(c, x1, y1, x2, y2, r, **kw):
     pts = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2,
            x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
@@ -54,16 +95,26 @@ def fmt(v, digits=1):
     return f"{v:.0f}" if v >= 100 else f"{v:.{digits}f}"
 
 
-def ago(ts):
+def ago_raw(ts):
+    t = STR[LANG]
     if not ts:
-        return "no test yet"
+        return t["never"]
     m = int((time.time() - ts) / 60)
     if m < 1:
-        return "just now"
+        return t["now"]
     if m < 60:
-        return f"{m} min ago"
+        return t["mins"].format(n=m)
     h = m // 60
-    return f"{h} h ago" if h < 24 else f"{h // 24} d ago"
+    return t["hrs"].format(n=h) if h < 24 else t["days"].format(n=h // 24)
+
+
+def ago(ts):
+    return shape(ago_raw(ts))
+
+
+def stats(jitter, loss, tail):
+    t = STR[LANG]
+    return shape(f"{t['jitter']} {jitter:.1f} ms  |  {t['loss']} {loss:.0f}%  |  {tail}")
 
 
 class App(tk.Tk):
@@ -81,6 +132,8 @@ class App(tk.Tk):
         self.dark_titlebar()
 
         self.state_d = load_state()
+        global LANG
+        LANG = self.state_d.get("lang", "en")
         self.last = self.state_d.get("last", {})
         self.q = queue.Queue()
         self.running = False
@@ -123,13 +176,21 @@ class App(tk.Tk):
         cx, cy, R = u(210), u(205), u(138)
         self.g = (cx, cy, R)
         c.create_text(u(24), u(26), anchor="w", text="NetSpeed", fill=FG, font=self.f(20, True))
-        self.info_t = c.create_text(u(24), u(52), anchor="w", text="Real measured speed",
+        self.info_t = c.create_text(u(24), u(52), anchor="w", text=tr("sub"),
                                     fill=DIM, font=self.f(11))
         # widget toggle (pill)
         self.wbtn_bg = rrect(c, u(318), u(14), u(396), u(40), u(13), fill=PANEL, outline="")
-        self.wbtn_t = c.create_text(u(357), u(27), text="Widget", fill=DIM, font=self.f(11, True))
+        self.wbtn_t = c.create_text(u(357), u(27), text=tr("widget"), fill=DIM, font=self.f(11, True))
         for i in (self.wbtn_bg, self.wbtn_t):
             c.tag_bind(i, "<Button-1>", lambda e: self.toggle_widget())
+            c.tag_bind(i, "<Enter>", lambda e: c.config(cursor="hand2"))
+            c.tag_bind(i, "<Leave>", lambda e: c.config(cursor=""))
+
+        # language pill
+        self.lbtn_bg = rrect(c, u(262), u(14), u(308), u(40), u(13), fill=PANEL, outline="")
+        self.lbtn_t = c.create_text(u(285), u(27), text=STR[LANG]["lang"], fill=FG, font=self.f(11, True))
+        for i in (self.lbtn_bg, self.lbtn_t):
+            c.tag_bind(i, "<Button-1>", lambda e: self.toggle_lang())
             c.tag_bind(i, "<Enter>", lambda e: c.config(cursor="hand2"))
             c.tag_bind(i, "<Leave>", lambda e: c.config(cursor=""))
 
@@ -140,14 +201,14 @@ class App(tk.Tk):
         self.arc = c.create_arc(*box, start=225, extent=-0.01, style="arc", width=w, outline=C_DL)
         self.val_t = c.create_text(cx, cy - u(8), text="--", fill=FG, font=self.f(58, True))
         self.unit_t = c.create_text(cx, cy + u(42), text="Mbps", fill=DIM, font=self.f(14))
-        self.phase_t = c.create_text(cx, cy + u(100), text="Ready", fill=DIM, font=self.f(13, True))
+        self.phase_t = c.create_text(cx, cy + u(100), text=tr("ready"), fill=DIM, font=self.f(13, True))
 
         # tiles
         self.tiles = {}
         x, tw, gap, ty, th = u(24), u(112), u(10), u(400), u(92)
-        for key, title, unit, col in (("ping", "PING", "ms", C_PING),
-                                      ("down", "DOWNLOAD", "Mbps", C_DL),
-                                      ("up", "UPLOAD", "Mbps", C_UL)):
+        for key, title, unit, col in (("ping", tr("ping"), "ms", C_PING),
+                                      ("down", tr("down"), "Mbps", C_DL),
+                                      ("up", tr("up"), "Mbps", C_UL)):
             rrect(c, x, ty, x + tw, ty + th, u(16), fill=PANEL, outline="")
             c.create_oval(x + u(14), ty + u(16), x + u(22), ty + u(24), fill=col, outline="")
             c.create_text(x + u(30), ty + u(20), anchor="w", text=title, fill=DIM, font=self.f(10, True))
@@ -160,7 +221,7 @@ class App(tk.Tk):
         # start button
         bx1, by1, bx2, by2 = u(70), u(550), u(350), u(606)
         self.btn_bg = rrect(c, bx1, by1, bx2, by2, u(28), fill=C_DL, outline="")
-        self.btn_t = c.create_text(u(210), u(578), text="START TEST", fill="#04241a",
+        self.btn_t = c.create_text(u(210), u(578), text=tr("start"), fill="#04241a",
                                    font=self.f(16, True))
         for i in (self.btn_bg, self.btn_t):
             c.tag_bind(i, "<Button-1>", lambda e: self.start())
@@ -185,12 +246,11 @@ class App(tk.Tk):
         for k in ("ping", "down", "up"):
             self.cv.itemconfig(self.tiles[k], text=fmt(l.get(k), 0 if k == "ping" else 1))
         if l:
-            self.cv.itemconfig(self.extra_t, text=f"Jitter {l.get('jitter', 0):.1f} ms   |   "
-                                                  f"Loss {l.get('loss', 0):.0f}%   |   {ago(l.get('time'))}")
+            self.cv.itemconfig(self.extra_t, text=stats(l.get('jitter', 0), l.get('loss', 0), ago_raw(l.get('time'))))
             self.cv.itemconfig(self.val_t, text=fmt(l.get("down")))
             self.scale_max = self.pick_scale(l.get("down") or 0)
             self.set_gauge(l.get("down") or 0, C_DL, "Mbps")
-            self.cv.itemconfig(self.phase_t, text="Last download")
+            self.cv.itemconfig(self.phase_t, text=tr("last_dl"))
         self.update_widget()
 
     @staticmethod
@@ -206,7 +266,7 @@ class App(tk.Tk):
             return
         self.running = True
         self.cv.itemconfig(self.btn_bg, fill=TRACK)
-        self.cv.itemconfig(self.btn_t, text="TESTING...", fill=DIM)
+        self.cv.itemconfig(self.btn_t, text=tr("testing"), fill=DIM)
         self.cv.config(cursor="")
         for k in self.tiles:
             self.cv.itemconfig(self.tiles[k], text="--")
@@ -232,16 +292,16 @@ class App(tk.Tk):
         except Exception as e:
             post(("error", str(e)))
 
-    PH = {"ping": (C_PING, "ms", "Measuring ping", 200),
-          "down": (C_DL, "Mbps", "Measuring download", None),
-          "up": (C_UL, "Mbps", "Measuring upload", None)}
+    PH = {"ping": (C_PING, "ms", "p_ping", 200),
+          "down": (C_DL, "Mbps", "p_down", None),
+          "up": (C_UL, "Mbps", "p_up", None)}
 
     def set_phase(self, ph):
         self.phase = ph
         col, unit, text, mx = self.PH[ph]
         self.scale_max = mx or 25
         self.target = self.disp = 0.0
-        self.cv.itemconfig(self.phase_t, text=text, fill=col)
+        self.cv.itemconfig(self.phase_t, text=tr(text), fill=col)
         self.unit = unit
         self.update_widget()
 
@@ -285,8 +345,7 @@ class App(tk.Tk):
             if key == "ping":
                 self.new.update(ping=v["avg"], jitter=v["jitter"], loss=v["loss"])
                 self.cv.itemconfig(self.tiles["ping"], text=fmt(v["avg"], 0))
-                self.cv.itemconfig(self.extra_t, text=f"Jitter {v['jitter']:.1f} ms   |   "
-                                                      f"Loss {v['loss']:.0f}%   |   Min {v['min']:.0f} ms")
+                self.cv.itemconfig(self.extra_t, text=stats(v["jitter"], v["loss"], f"{STR[LANG]['minp']} {v['min']:.0f} ms"))
             else:
                 self.new[key] = v
                 self.cv.itemconfig(self.tiles[key], text=fmt(v))
@@ -305,13 +364,13 @@ class App(tk.Tk):
             self.state_d["last"] = self.last
             save_state(self.state_d)
             self.show_last()
-            self.cv.itemconfig(self.phase_t, text="Completed", fill=C_DL)
+            self.cv.itemconfig(self.phase_t, text=tr("done"), fill=C_DL)
         else:
-            self.cv.itemconfig(self.phase_t, text="Connection error", fill="#ff6b6b")
+            self.cv.itemconfig(self.phase_t, text=tr("err"), fill="#ff6b6b")
             self.cv.itemconfig(self.extra_t, text=err[:60])
             self.show_last_tiles_only()
         self.cv.itemconfig(self.btn_bg, fill=C_DL)
-        self.cv.itemconfig(self.btn_t, text="TEST AGAIN", fill="#04241a")
+        self.cv.itemconfig(self.btn_t, text=tr("again"), fill="#04241a")
         self.update_widget()
 
     def show_last_tiles_only(self):
@@ -324,12 +383,27 @@ class App(tk.Tk):
             self.widget.destroy()
             self.widget = None
             self.state_d["widget"] = False
-            self.cv.itemconfig(self.wbtn_t, text="Widget", fill=DIM)
+            self.cv.itemconfig(self.wbtn_t, text=tr("widget"), fill=DIM)
         else:
             self.widget = Widget(self)
             self.state_d["widget"] = True
-            self.cv.itemconfig(self.wbtn_t, text="Widget ON", fill=C_DL)
+            self.cv.itemconfig(self.wbtn_t, text=tr("widget_on"), fill=C_DL)
         save_state(self.state_d)
+
+    def toggle_lang(self):
+        global LANG
+        if self.running:
+            return
+        LANG = "ar" if LANG == "en" else "en"
+        self.state_d["lang"] = LANG
+        save_state(self.state_d)
+        self.cv.delete("all")
+        self.build_ui()
+        if self.widget:
+            self.widget.destroy()
+            self.widget = Widget(self)
+            self.cv.itemconfig(self.wbtn_t, text=tr("widget_on"), fill=C_DL)
+        self.show_last()
 
     def update_widget(self):
         if self.widget:
@@ -372,9 +446,9 @@ class Widget(tk.Toplevel):
         c.create_text(u(18), u(18), anchor="w", text="NetSpeed", fill=FG, font=app.f(12, True))
         self.sub = c.create_text(u(self.W - 18), u(18), anchor="e", text="", fill=DIM, font=app.f(10))
         self.vals = {}
-        for i, (k, title, col) in enumerate((("ping", "PING ms", C_PING),
-                                             ("down", "DOWN Mbps", C_DL),
-                                             ("up", "UP Mbps", C_UL))):
+        for i, (k, title, col) in enumerate((("ping", tr("w_ping"), C_PING),
+                                             ("down", tr("w_down"), C_DL),
+                                             ("up", tr("w_up"), C_UL))):
             cx = u(18 + 38 + i * 77)
             self.vals[k] = (c.create_text(cx, u(62), text="--", fill=col, font=app.f(24, True)),
                             col)
@@ -386,11 +460,11 @@ class Widget(tk.Toplevel):
         c.bind("<Button-3>", self.menu)
         self.m = tk.Menu(self, tearoff=0, bg=PANEL, fg=FG, activebackground=C_DL,
                          activeforeground="#04241a", bd=0)
-        self.m.add_command(label="Run test", command=app.start)
-        self.m.add_command(label="Open NetSpeed", command=self.open_app)
-        self.m.add_command(label="Always on top", command=self.flip_top)
+        self.m.add_command(label=tr("m_run"), command=app.start)
+        self.m.add_command(label=tr("m_open"), command=self.open_app)
+        self.m.add_command(label=tr("m_top"), command=self.flip_top)
         self.m.add_separator()
-        self.m.add_command(label="Close widget", command=app.toggle_widget)
+        self.m.add_command(label=tr("m_close"), command=app.toggle_widget)
         self.refresh()
 
     def press(self, e):
@@ -419,11 +493,11 @@ class Widget(tk.Toplevel):
     def refresh(self):
         a = self.app
         if a.running:
-            self.cv.itemconfig(self.sub, text="testing...")
+            self.cv.itemconfig(self.sub, text=tr("w_testing"))
             return
         for k, (item, col) in self.vals.items():
             self.cv.itemconfig(item, text=fmt(a.last.get(k), 0 if k == "ping" else 1) if a.last.get(k) is not None else "--")
-        self.cv.itemconfig(self.sub, text=ago(a.last.get("time")) + "  (2x click)")
+        self.cv.itemconfig(self.sub, text=ago(a.last.get("time")) + "  " + tr("w_hint"))
 
     def live(self, key, v):
         self.cv.itemconfig(self.vals[key][0], text=fmt(v, 0 if key == "ping" else 1))
