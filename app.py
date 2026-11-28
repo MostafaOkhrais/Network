@@ -4,6 +4,7 @@ Windows: normal window (shows in the taskbar) + optional small desktop widget.
 Idle cost is ~zero: no timers or threads run unless a test is in progress.
 """
 import json
+import math
 import os
 import queue
 import sys
@@ -50,7 +51,7 @@ STR = {
                testing="TESTING...", again="TEST AGAIN", jitter="Jitter", loss="Loss", minp="Min",
                w_ping="PING ms", w_down="DOWN Mbps", w_up="UP Mbps", w_testing="testing...",
                w_hint="2x click", m_run="Run test", m_open="Open NetSpeed",
-               m_top="Always on top", m_close="Close widget", never="no test yet",
+               m_top="Always on top", m_close="Close widget", m_size="Compact / full size", never="no test yet",
                now="just now", mins="{n} min ago", hrs="{n} h ago", days="{n} d ago"),
     "ar": dict(sub="سرعة حقيقية مقاسة", widget="ويدجت", widget_on="ويدجت يعمل", lang="EN",
                ping="البنج", down="التحميل", up="الرفع", ready="جاهز", last_dl="آخر تحميل",
@@ -59,7 +60,7 @@ STR = {
                testing="جارٍ الفحص...", again="افحص مرة أخرى", jitter="التذبذب", loss="الفقد",
                minp="الأدنى", w_ping="بنج ms", w_down="تحميل Mbps", w_up="رفع Mbps",
                w_testing="جارٍ الفحص...", w_hint="ضغطتان للفحص", m_run="ابدأ الفحص",
-               m_open="فتح NetSpeed", m_top="دائماً في المقدمة", m_close="إغلاق الويدجت",
+               m_open="فتح NetSpeed", m_top="دائماً في المقدمة", m_close="إغلاق الويدجت", m_size="مصغّر / كامل",
                never="لا يوجد فحص بعد", now="الآن", mins="قبل {n} دقيقة",
                hrs="قبل {n} ساعة", days="قبل {n} يوم"),
 }
@@ -72,8 +73,8 @@ def tr(key):
     return shape(txt)
 
 
-def shape(txt):
-    if LANG != "ar":
+def shape(txt, force=False):
+    if LANG != "ar" and not force:
         return txt
     try:
         import arabic_reshaper
@@ -130,6 +131,7 @@ class App(tk.Tk):
         self.resizable(False, False)
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.dark_titlebar()
+        self.set_icon()
 
         self.state_d = load_state()
         global LANG
@@ -148,7 +150,7 @@ class App(tk.Tk):
         self.cv.pack()
         self.build_ui()
         self.show_last()
-        if self.state_d.get("widget"):
+        if self.state_d.get("widget", True):
             self.after(300, self.toggle_widget)
 
     # ---- helpers ------------------------------------------------------
@@ -157,6 +159,28 @@ class App(tk.Tk):
 
     def f(self, size, bold=False):
         return (FONT, -self.u(size), "bold" if bold else "normal")
+
+    def set_icon(self):
+        """Draw a small gauge-ring icon (taskbar + title bar)."""
+        try:
+            n, img = 64, tk.PhotoImage(width=64, height=64)
+            for y in range(n):
+                row = []
+                for x in range(n):
+                    dx, dy = x - 31.5, y - 31.5
+                    d = (dx * dx + dy * dy) ** 0.5
+                    if 19 <= d <= 29:
+                        ang = (math.degrees(math.atan2(dy, dx)) + 360) % 360
+                        on = ang >= 135 or ang <= 45          # 270-degree ring
+                        lit = on and (ang >= 135 or ang <= 15)
+                        row.append(C_DL if lit else TRACK if on else BG)
+                    else:
+                        row.append(BG)
+                img.put("{" + " ".join(row) + "}", to=(0, y))
+            self.iconphoto(True, img)
+            self._icon = img
+        except Exception:
+            pass
 
     def dark_titlebar(self):
         if sys.platform != "win32":
@@ -188,7 +212,7 @@ class App(tk.Tk):
 
         # language pill
         self.lbtn_bg = rrect(c, u(262), u(14), u(308), u(40), u(13), fill=PANEL, outline="")
-        self.lbtn_t = c.create_text(u(285), u(27), text=STR[LANG]["lang"], fill=FG, font=self.f(11, True))
+        self.lbtn_t = c.create_text(u(285), u(27), text=shape(STR[LANG]["lang"], force=True), fill=FG, font=self.f(11, True))
         for i in (self.lbtn_bg, self.lbtn_t):
             c.tag_bind(i, "<Button-1>", lambda e: self.toggle_lang())
             c.tag_bind(i, "<Enter>", lambda e: c.config(cursor="hand2"))
@@ -418,41 +442,57 @@ class App(tk.Tk):
         self.destroy()
 
 
+def work_area(win):
+    """(left, top, right, bottom) of the screen minus the taskbar."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+            r = wintypes.RECT()
+            ctypes.windll.user32.SystemParametersInfoW(48, 0, ctypes.byref(r), 0)
+            return r.left, r.top, r.right, r.bottom
+        except Exception:
+            pass
+    return 0, 0, win.winfo_screenwidth(), win.winfo_screenheight() - 48
+
+
 class Widget(tk.Toplevel):
-    """Small draggable desktop widget. Double-click = run test, right-click = menu."""
-    W, H = 250, 118
+    """Draggable always-visible widget. Compact strip (default, sits just above the
+    taskbar clock) or full card. Double-click = run test, right-click = menu."""
+    SIZES = {"compact": (290, 44), "full": (250, 118)}
 
     def __init__(self, app):
         super().__init__(app)
         self.app = app
         u, self.u = app.u, app.u
+        self.mode = app.state_d.get("wmode", "compact")
+        self.W, self.H = self.SIZES[self.mode]
         self.overrideredirect(True)
         self.attributes("-alpha", 0.96)
-        self.topmost = bool(app.state_d.get("topmost", False))
+        self.topmost = bool(app.state_d.get("topmost", True))
         self.attributes("-topmost", self.topmost)
-        x, y = app.state_d.get("wpos", (app.winfo_screenwidth() - u(self.W) - 40, 60))
-        x = min(max(0, x), app.winfo_screenwidth() - 60)
-        y = min(max(0, y), app.winfo_screenheight() - 60)
+        l, t, r, b = work_area(app)
+        pos = app.state_d.get("wpos")
+        if pos:
+            x = min(max(l, pos[0]), r - 60)
+            y = min(max(t, pos[1]), b - 30)
+        else:  # docked bottom-right, just above the taskbar / clock
+            x, y = r - u(self.W) - u(12), b - u(self.H) - u(10)
         self.geometry(f"{u(self.W)}x{u(self.H)}+{x}+{y}")
         key = "#010101"
         self.configure(bg=key)
         if sys.platform == "win32":
             self.attributes("-transparentcolor", key)
-        self.cv = tk.Canvas(self, width=u(self.W), height=u(self.H), bg=key,
-                            highlightthickness=0, bd=0)
-        self.cv.pack()
-        c = self.cv
-        rrect(c, 1, 1, u(self.W) - 1, u(self.H) - 1, u(20), fill=BG, outline=TRACK)
-        c.create_text(u(18), u(18), anchor="w", text="NetSpeed", fill=FG, font=app.f(12, True))
-        self.sub = c.create_text(u(self.W - 18), u(18), anchor="e", text="", fill=DIM, font=app.f(10))
+        c = self.cv = tk.Canvas(self, width=u(self.W), height=u(self.H), bg=key,
+                                highlightthickness=0, bd=0)
+        c.pack()
+        rad = u(16) if self.mode == "compact" else u(20)
+        rrect(c, 1, 1, u(self.W) - 1, u(self.H) - 1, rad, fill=BG, outline=TRACK)
         self.vals = {}
-        for i, (k, title, col) in enumerate((("ping", tr("w_ping"), C_PING),
-                                             ("down", tr("w_down"), C_DL),
-                                             ("up", tr("w_up"), C_UL))):
-            cx = u(18 + 38 + i * 77)
-            self.vals[k] = (c.create_text(cx, u(62), text="--", fill=col, font=app.f(24, True)),
-                            col)
-            c.create_text(cx, u(94), text=title, fill=DIM, font=app.f(9, True))
+        if self.mode == "compact":
+            self.build_compact()
+        else:
+            self.build_full()
         c.bind("<ButtonPress-1>", self.press)
         c.bind("<B1-Motion>", self.drag)
         c.bind("<ButtonRelease-1>", self.release)
@@ -462,10 +502,33 @@ class Widget(tk.Toplevel):
                          activeforeground="#04241a", bd=0)
         self.m.add_command(label=tr("m_run"), command=app.start)
         self.m.add_command(label=tr("m_open"), command=self.open_app)
+        self.m.add_command(label=tr("m_size"), command=self.flip_mode)
         self.m.add_command(label=tr("m_top"), command=self.flip_top)
         self.m.add_separator()
         self.m.add_command(label=tr("m_close"), command=app.toggle_widget)
         self.refresh()
+
+    def build_compact(self):
+        c, u, app = self.cv, self.u, self.app
+        cy = u(self.H) // 2
+        self.sub = None
+        for k, sym, col, x in (("down", "\u25bc", C_DL, 16), ("up", "\u25b2", C_UL, 112),
+                               ("ping", "\u25cf", C_PING, 208)):
+            c.create_text(u(x), cy, anchor="w", text=sym, fill=col, font=app.f(12, True))
+            self.vals[k] = (c.create_text(u(x + 18), cy, anchor="w", text="--", fill=FG,
+                                          font=app.f(16, True)), col)
+        c.create_text(u(self.W - 14), cy + u(6), anchor="e", text="ms", fill=DIM, font=app.f(9))
+
+    def build_full(self):
+        c, u, app = self.cv, self.u, self.app
+        c.create_text(u(18), u(18), anchor="w", text="NetSpeed", fill=FG, font=app.f(12, True))
+        self.sub = c.create_text(u(self.W - 18), u(18), anchor="e", text="", fill=DIM, font=app.f(10))
+        for i, (k, title, col) in enumerate((("ping", tr("w_ping"), C_PING),
+                                             ("down", tr("w_down"), C_DL),
+                                             ("up", tr("w_up"), C_UL))):
+            cx = u(18 + 38 + i * 77)
+            self.vals[k] = (c.create_text(cx, u(62), text="--", fill=col, font=app.f(24, True)), col)
+            c.create_text(cx, u(94), text=title, fill=DIM, font=app.f(9, True))
 
     def press(self, e):
         self.ox, self.oy = e.x_root - self.winfo_x(), e.y_root - self.winfo_y()
@@ -490,14 +553,23 @@ class Widget(tk.Toplevel):
         self.app.state_d["topmost"] = self.topmost
         save_state(self.app.state_d)
 
+    def flip_mode(self):
+        self.app.state_d["wmode"] = "full" if self.mode == "compact" else "compact"
+        self.app.state_d.pop("wpos", None)
+        self.app.toggle_widget()
+        self.app.toggle_widget()
+
     def refresh(self):
         a = self.app
         if a.running:
-            self.cv.itemconfig(self.sub, text=tr("w_testing"))
+            if self.sub:
+                self.cv.itemconfig(self.sub, text=tr("w_testing"))
             return
         for k, (item, col) in self.vals.items():
-            self.cv.itemconfig(item, text=fmt(a.last.get(k), 0 if k == "ping" else 1) if a.last.get(k) is not None else "--")
-        self.cv.itemconfig(self.sub, text=ago(a.last.get("time")) + "  " + tr("w_hint"))
+            v = a.last.get(k)
+            self.cv.itemconfig(item, text="--" if v is None else fmt(v, 0 if k == "ping" else 1))
+        if self.sub:
+            self.cv.itemconfig(self.sub, text=ago(a.last.get("time")) + "  " + tr("w_hint"))
 
     def live(self, key, v):
         self.cv.itemconfig(self.vals[key][0], text=fmt(v, 0 if key == "ping" else 1))
